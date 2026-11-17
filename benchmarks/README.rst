@@ -4,7 +4,12 @@
 SciPy benchmarks
 ================
 
-Benchmarking SciPy with Airspeed Velocity.
+Benchmarking SciPy with ASV-format benchmarks.
+
+The default ``pixi run bench`` task uses BenchX and pyperf. See the
+`BenchX walkthrough <README-benchx.md>`_ for running an existing benchmark,
+comparing two branches, and inspecting saved results. The ASV workflow below
+remains available through ``spin bench-asv``.
 
 
 Usage
@@ -19,11 +24,11 @@ development version of SciPy to your current Python environment.
 Run a benchmark against currently checked-out SciPy version (don't record the
 result)::
 
-    spin bench --submodule sparse.Arithmetic
+    spin bench-asv --submodule sparse.Arithmetic
 
 Compare change in benchmark results with another branch::
 
-    spin bench --compare main --submodule sparse.Arithmetic
+    spin bench-asv --compare main --submodule sparse.Arithmetic
 
 Run ASV commands directly (note, this will not set env vars for ``ccache``
 and disabling BLAS/LAPACK multi-threading, as ``spin`` does)::
@@ -42,13 +47,13 @@ Command-line help is available as usual via ``asv --help`` and
 
 Array API benchmarks
 --------------------
-Like `spin test`, `spin bench` also supports Array API.
+Like `spin test`, `spin bench-asv` also supports Array API.
 The below will repeat selected tests for all installed Array API backends,
 and show results side by side::
 
-  spin bench -b all
+  spin bench-asv -b all
 
-Unlike `spin test`, `spin bench` disregards the ``SCIPY_DEVICE`` flag. Instead, if a
+Unlike `spin test`, `spin bench-asv` disregards the ``SCIPY_DEVICE`` flag. Instead, if a
 CUDA device is installed for backends that support both CPU and GPU (e.g. JAX, PyTorch),
 the benchmark will be run on both CPU and GPU and the results will be shown side by
 side.

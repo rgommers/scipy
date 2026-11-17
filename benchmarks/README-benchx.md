@@ -1,0 +1,139 @@
+# Trying BenchX with SciPy
+
+The default `pixi run bench` task now calls `spin bench`, which uses
+[BenchX](https://github.com/benchx-dev/benchx) to read the existing ASV-format
+benchmarks in `benchmarks/benchmarks` and time them with **pyperf**. The benchmark
+files do not need converting. `--adapter asv` names the input format; the timing
+harness is pyperf.
+
+Dependencies and the default build settings come from `pixi.toml`, with versions
+resolved in `pixi.lock`. `pyarrow`, `pyperf`, and `tomli` come from conda-forge;
+BenchX 0.1.0 comes from PyPI. `asv_runner` is still required by SciPy's
+`benchmarks/benchmarks/common.py`. No separate pip installation is needed.
+
+## Run one existing benchmark
+
+From the repository root, run a quick smoke test of a 20-by-20 linear solve:
+
+```bash
+pixi run bench --case "linalg.Bench.time_solve(20, 'contig', 'scipy')" --quick
+```
+
+`--case` takes a literal benchmark name, so no regular-expression escaping is
+needed. The parameters select just `(20, 'contig', 'scipy')`. Repeat `--case`
+to select additional cases. Omit the parameters to run every combination:
+
+```bash
+pixi run bench --case linalg.Bench.time_solve --quick
+```
+
+For broader searches, `-t linalg` selects names containing `linalg`. The `-t`
+option still accepts regular expressions; repeated selectors are ORed.
+
+The task first builds the default configuration into `build`/`build-install`,
+then verifies the imported SciPy path and revision. Remove `--quick` for normal
+measurements. Use `--no-build` to reuse a current installation:
+
+```bash
+pixi run bench --no-build --case "linalg.Bench.time_solve(20, 'contig', 'scipy')"
+pixi run bench --help
+pixi run bench-results
+```
+
+`--quick` uses one process, one value, one loop, and no warmups: it tests the
+workflow, not performance. `--processes`, `--values`, `--loops`, `--min-time`,
+`--warmups`, and `--case-timeout` expose timing controls. Otherwise BenchX uses
+the benchmark's timing attributes and its ASV-adapter defaults. BLAS and OpenMP
+threads are fixed to one. `--build-dir` selects another directory for a single
+run, still using the default build configuration.
+
+An ordinary run includes working-tree changes when it builds. `--no-build` checks
+the installed revision but cannot detect unbuilt edits within that revision.
+Rebuild after editing SciPy. BenchX marks dirty source trees in its results.
+
+## Compare two branches
+
+Commit or stash tracked changes first, including changes in submodules. Then:
+
+```bash
+pixi run bench --compare main HEAD \
+  --case "linalg.Bench.time_solve(20, 'contig', 'scipy')" --rounds 3
+```
+
+The first ref is the baseline, the second the contender. One ref means that ref
+versus `HEAD`; no refs means `main` versus `HEAD`. Tags and commit hashes also
+work. Both refs must resolve to different commits. The selected benchmarks and
+their parameters must be unchanged between the revisions.
+
+The command temporarily checks out each revision and updates its submodules.
+It builds into separate `build-benchx-<sha>` and `build-benchx-<sha>-install`
+directories, then alternates baseline and contender for each paired round.
+There are no Git worktrees. Build settings, Spin's build command, and the Pixi
+environments are captured before switching branches, so older revisions need
+not contain this integration.
+
+Each measurement uses the corresponding checkout for source provenance and its
+own installed SciPy through `PYTHONPATH`. The driver checks the imported path
+and revision before timing. It calls `bx bench` with a shared run key, a round,
+and a unique slot, then runs `bx compare --run ... --profile revisions` on the
+saved results. A direct two-target `bx compare` would read the same live source
+checkout for both builds, so this driver controls the measurement loop instead.
+
+The original branch (or detached commit) and initialized submodule branches are
+restored on success, failure, and interruption. Do not edit the checkout while
+a comparison runs. Unrelated untracked files are retained; a checkout collision
+fails without overwriting them. If recovery is interrupted by an uncatchable
+termination, `.git/benchx-checkout.json` records the original state and blocks
+another comparison until you recover it and remove the file.
+
+Add `--no-build` to repeat measurements using the two existing commit-specific
+installations. It still switches source revisions for provenance. At least three
+paired rounds are required. BenchX reports the paired relative effect and a
+noise-aware verdict; inconclusive results are valid, and smoke-test timings
+should not be used to claim an improvement.
+
+## Results and limitations
+
+Results are saved under the ignored `benchmarks/results/benchx/` directory:
+
+- `store.parquet`: ingested measurements for `pixi run bench-results`.
+- `<run-key>/`: results and work orders, with native pyperf data and worker logs
+  under `artifacts/`.
+- `<run-key>/artifacts/scipy/build-*.json`: the verified SciPy import path,
+  version, and revision for each measurement.
+- `<run-key>/artifacts/scipy/comparison.json`: the machine-readable comparison
+  report.
+
+Use `--run-key NAME` to choose a new run name, or `--out DIR` to relocate both
+results and store. Existing run directories are refused. To inspect a relocated
+store or repeat a comparison directly, activate the bench environment and set
+`BENCHX_HOME` to that directory before running `bx head --table` or
+`bx compare --run NAME --profile revisions --baseline BASE_SHA`.
+
+You can also re-read a comparison directly from its result files, without the
+Parquet store (use the baseline's commit hash, not its branch name):
+
+```bash
+pixi run -e bench bx compare --run NAME --profile revisions \
+  --baseline BASE_SHA --results benchmarks/results/benchx/NAME
+```
+
+BenchX 0.1.0 runs `time_*` cases; it reports and skips memory, tracking, and raw
+timing benchmarks. Import failures are reported on stderr; a filter selecting
+no runnable cases fails. Setup/teardown and parameterization are preserved.
+For setup-heavy tiny cases, BenchX may report `setup-per-call-unbatched` because
+each timed call gets fresh setup state; the setup itself is outside the timer.
+
+The previous ASV command is available as `spin bench-asv`. Existing backend
+tasks such as `pixi run bench-cpu` and `pixi run bench-torch` continue to use it.
+This experiment changes the default build workflow, not those backend tasks.
+
+The driver tests use real Git repositories, submodules, and pyperf workers with
+a small Python-only fixture:
+
+```bash
+pixi run -e bench python -m pytest tools/tests/test_benchx.py
+```
+
+See also the [BenchX documentation](https://github.com/benchx-dev/benchx/blob/main/docs/benchx.md)
+and its [NumPy/Spin example](https://github.com/benchx-dev/benchx_examples/tree/main/examples/numpy-spin).

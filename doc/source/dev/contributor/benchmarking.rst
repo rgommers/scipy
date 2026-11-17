@@ -7,6 +7,12 @@
 Benchmarking SciPy with airspeed velocity
 =========================================
 
+The default ``pixi run bench`` workflow uses BenchX and pyperf with the existing
+ASV-format benchmarks. See the `BenchX walkthrough
+<https://github.com/scipy/scipy/blob/main/benchmarks/README-benchx.md>`_ for
+standalone runs and two-branch comparisons. The ASV commands described below
+remain available as ``spin bench-asv``.
+
 *This document introduces benchmarking, including reviewing SciPy
 benchmark test results online, writing a benchmark test, and running it
 locally. For a video run-through of writing a test and running it
@@ -98,7 +104,7 @@ submitting a pull request.
 To run all benchmarks, navigate to the root SciPy directory at the
 command line and execute::
 
-   spin bench
+   spin bench-asv
 
 where ``bench`` activates the benchmark suite instead of the test
 suite. This builds SciPy and runs the benchmarks. (*Note: this could
@@ -110,21 +116,21 @@ To run benchmarks from a particular benchmark module, such as
 ``optimize_linprog.py``, simply append the filename without the
 extension::
 
-   spin bench -t optimize_linprog
+   spin bench-asv -t optimize_linprog
 
 To run a benchmark defined in a class, such as ``KleeMinty`` from
 ``optimize_linprog.py``::
 
-   spin bench -t optimize_linprog.KleeMinty
+   spin bench-asv -t optimize_linprog.KleeMinty
 
-Like ``spin test``, ``spin bench`` also supports Array API.
+Like ``spin test``, ``spin bench-asv`` also supports Array API.
 *Some* benchmarks can be executed on multiple Array API backends. You can select
 one or more backends with the ``-b`` parameter. For example, to run benchmarks
 for ``Whiten`` on all available backends::
 
-   spin bench -b all -t cluster.Whiten
+   spin bench-asv -b all -t cluster.Whiten
 
-Unlike ``spin test``, ``spin bench`` disregards the ``SCIPY_DEVICE`` flag. Instead, if a
+Unlike ``spin test``, ``spin bench-asv`` disregards the ``SCIPY_DEVICE`` flag. Instead, if a
 CUDA device is installed for backends that support both CPU and GPU (e.g. JAX, PyTorch),
 the benchmark will be run on both CPU and GPU and the results will be shown side by
 side.
@@ -132,7 +138,7 @@ side.
 To compare benchmark results between the active branch and another, such
 as ``main``::
 
-   spin bench --compare main  # select again by `-t optimize_linprog`
+   spin bench-asv --compare main  # select again by `-t optimize_linprog`
 
 All of the commands above display the results in plain text in the
 console, and the results are not saved for comparison with future
