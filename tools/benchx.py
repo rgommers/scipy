@@ -448,15 +448,36 @@ def compare(args, out, key, pattern, builder):
     shas = [revision(ref) for ref in refs]
     if shas[0] == shas[1]:
         raise BenchError("The baseline and contender resolve to the same commit.")
-    directories = [ROOT / f"build-benchx-{sha[:12]}" for sha in shas]
-    with comparison_checkout(out):
-        definitions = []
-        for sha, directory in zip(shas, directories):
-            select_revision(sha)
+    head = revision("HEAD")
+    environment = os.environ.get("PIXI_ENVIRONMENT_NAME", "bench")
+    current_directory = (ROOT / args.build_dir).resolve()
+    comparison_directory = ROOT / f"build-{environment}-benchx-compare"
+    if current_directory == comparison_directory.resolve():
+        raise BenchError("The current and comparison build directories must differ.")
+    if builder is None and head not in shas:
+        raise BenchError(
+            "--no-build requires one comparison ref to be the starting HEAD; "
+            "two other revisions must rebuild the shared comparison directory."
+        )
+    directories = [
+        current_directory if sha == head else comparison_directory for sha in shas
+    ]
+    prepared = {}
+
+    def prepare(sha, directory):
+        select_revision(sha)
+        if prepared.get(directory) != sha:
             if builder:
                 builder.build(directory)
             env = worker_env(directory, out)
             verify_build(directory, env, sha)
+            prepared[directory] = sha
+
+    with comparison_checkout(out):
+        definitions = []
+        for sha, directory in zip(shas, directories):
+            prepare(sha, directory)
+            env = worker_env(directory, out)
             definitions.append(selected_cases(env, pattern))
         if definitions[0] != definitions[1]:
             raise BenchError(
@@ -465,7 +486,7 @@ def compare(args, out, key, pattern, builder):
             )
         for round_ in range(args.rounds):
             for side, (sha, directory) in enumerate(zip(shas, directories)):
-                select_revision(sha)
+                prepare(sha, directory)
                 print(
                     f"Round {round_ + 1}/{args.rounds}, {refs[side]} ({sha[:12]})",
                     flush=True,
@@ -524,7 +545,7 @@ def parser():
     p.add_argument(
         "--build-dir",
         default=os.environ.get("SPIN_BUILD_DIR", "build"),
-        help="single-run build directory (default: build)",
+        help="current environment's build directory, also used for HEAD in comparisons",
     )
     p.add_argument(
         "--no-build",
@@ -580,11 +601,6 @@ def main(argv=None):
         p.error("--warmups cannot be negative")
     if args.min_time is not None and (args.loops is not None or args.quick):
         p.error("--min-time cannot be combined with --loops or --quick")
-    if args.compare and args.build_dir != "build":
-        p.error(
-            "--build-dir applies only to single runs; "
-            "comparisons use commit-specific directories"
-        )
     filters = list(args.tests)
     for case in args.case:
         # Match BenchX's exact-name semantics: a bare name includes all its

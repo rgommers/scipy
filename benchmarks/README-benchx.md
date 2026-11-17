@@ -44,8 +44,9 @@ pixi run bench-results
 workflow, not performance. `--processes`, `--values`, `--loops`, `--min-time`,
 `--warmups`, and `--case-timeout` expose timing controls. Otherwise BenchX uses
 the benchmark's timing attributes and its ASV-adapter defaults. BLAS and OpenMP
-threads are fixed to one. `--build-dir` selects another directory for a single
-run, still using the default build configuration.
+threads are fixed to one. `--build-dir` (or `SPIN_BUILD_DIR`) selects the current
+build directory, still using the default build configuration. Comparisons also
+use this directory for the starting `HEAD`.
 
 An ordinary run includes working-tree changes when it builds. `--no-build` checks
 the installed revision but cannot detect unbuilt edits within that revision.
@@ -66,11 +67,20 @@ work. Both refs must resolve to different commits. The selected benchmarks and
 their parameters must be unchanged between the revisions.
 
 The command temporarily checks out each revision and updates its submodules.
-It builds into separate `build-benchx-<sha>` and `build-benchx-<sha>-install`
-directories, then alternates baseline and contender for each paired round.
-There are no Git worktrees. Build settings, Spin's build command, and the Pixi
-environments are captured before switching branches, so older revisions need
-not contain this integration.
+The starting `HEAD` uses the current environment's normal build (`build` and
+`build-install` by default). The other revision uses one reusable comparison
+build per Pixi environment: `build-<envname>-benchx-compare` and its corresponding
+`-install` directory. For `pixi run bench`, these are `build-bench-benchx-compare`
+and `build-bench-benchx-compare-install`. Direct Spin use outside Pixi uses
+`bench` as the environment name. Comparing a different branch later updates the
+same comparison build instead of creating another directory for each commit.
+
+Baseline and contender alternate for each paired round. If neither ref resolves
+to the starting `HEAD`, both use the comparison directory, rebuilding it whenever
+the measured revision changes; the normal build is left untouched. There are no
+Git worktrees. Build settings, Spin's build command, and the Pixi environments
+are captured before switching branches, so older revisions need not contain this
+integration.
 
 Each measurement uses the corresponding checkout for source provenance and its
 own installed SciPy through `PYTHONPATH`. The driver checks the imported path
@@ -86,8 +96,11 @@ fails without overwriting them. If recovery is interrupted by an uncatchable
 termination, `.git/benchx-checkout.json` records the original state and blocks
 another comparison until you recover it and remove the file.
 
-Add `--no-build` to repeat measurements using the two existing commit-specific
-installations. It still switches source revisions for provenance. At least three
+Add `--no-build` to repeat a comparison against the starting `HEAD` using the
+existing normal and comparison installations. Both must match the requested
+commits; a stale comparison build is rejected. Comparisons between two other
+revisions require rebuilding and cannot use `--no-build`.
+The driver still switches source revisions for provenance. At least three
 paired rounds are required. BenchX reports the paired relative effect and a
 noise-aware verdict; inconclusive results are valid, and smoke-test timings
 should not be used to claim an improvement.

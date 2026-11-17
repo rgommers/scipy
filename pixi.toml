@@ -552,7 +552,7 @@ benchx = "==0.1.0"
 cmd = "spin bench"
 # Report optional import failures; the driver also sets these for direct Spin use.
 env = { SCIPY_ALLOW_BENCH_IMPORT_ERRORS = "0", SCIPY_GLOBAL_BENCH_NUMTRIALS = "1" }
-# spin bench selects the build task itself, including two builds for --compare.
+# spin bench uses the normal build for HEAD and one reusable comparison build.
 description = "Run ASV-format benchmarks with BenchX and pyperf"
 
 [feature.bench.tasks.bench-results]

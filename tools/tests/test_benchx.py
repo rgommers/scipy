@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -40,6 +41,22 @@ def commit(root, message):
     return git(root, "rev-parse", "HEAD")
 
 
+def install(directory, sha, work):
+    package = (
+        Path(f"{directory}-install")
+        / "usr/lib"
+        / f"python{sys.version_info.major}.{sys.version_info.minor}"
+        / "site-packages/scipy"
+    )
+    if package.exists():
+        shutil.rmtree(package)
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        f'__version__ = "0.0.test"\ndef work():\n    sum(range({work}))\n'
+    )
+    (package / "version.py").write_text(f'git_revision = "{sha}"\n')
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     root = tmp_path / "subject"
@@ -56,34 +73,41 @@ def repo(tmp_path, monkeypatch):
     git(root, "checkout", "-qb", "feature")
     (root / "subject.txt").write_text("contender\n")
     head = commit(root, "contender")
-    # Model two independent Spin install directories, with unmistakably
-    # different workloads. These are fixtures, not real SciPy builds.
-    for sha, work in ((base, 100), (head, 100000)):
-        package = (
-            root
-            / f"build-benchx-{sha[:12]}-install"
-            / "usr/lib"
-            / f"python{sys.version_info.major}.{sys.version_info.minor}"
-            / "site-packages/scipy"
-        )
-        package.mkdir(parents=True)
-        (package / "__init__.py").write_text(
-            f'__version__ = "0.0.test"\ndef work():\n    sum(range({work}))\n'
-        )
-        (package / "version.py").write_text(f'git_revision = "{sha}"\n')
+    # Model the reusable comparison install and the current environment's
+    # install, with unmistakably different workloads.
+    install(root / "build-bench-benchx-compare", base, 100)
+    install(root / "build", head, 100000)
+    monkeypatch.setenv("PIXI_ENVIRONMENT_NAME", "bench")
+    monkeypatch.delenv("SPIN_BUILD_DIR", raising=False)
     monkeypatch.setattr(driver, "ROOT", root)
     monkeypatch.chdir(root)
     return root, base, head
 
 
-def test_real_workers_compare_distinct_builds_and_restore(repo):
+@pytest.mark.parametrize("build", [False, True])
+def test_real_workers_compare_current_and_reusable_builds(repo, monkeypatch, build):
     root, base, head = repo
+    built = []
+    if build:
+        monkeypatch.setenv("PIXI_ENVIRONMENT_NAME", "custom")
+        monkeypatch.setenv("SPIN_BUILD_DIR", "build-custom")
+
+        class Builder:
+            def __init__(self, scratch):
+                pass
+
+            def build(self, directory):
+                sha = git(root, "rev-parse", "HEAD")
+                built.append((directory, sha))
+                install(directory, sha, 100 if sha == base else 100000)
+
+        monkeypatch.setattr(driver, "Builder", Builder)
     driver.main(
         [
             "--compare",
             base,
             head,
-            "--no-build",
+            *([] if build else ["--no-build"]),
             "--quick",
             "--case",
             "work.time_work",
@@ -109,6 +133,18 @@ def test_real_workers_compare_distinct_builds_and_restore(repo):
     ]
     assert len({f["path"] for f in facts}) == 2
     assert len(facts) == 6
+    current = root / ("build-custom" if build else "build")
+    comparison = root / (
+        "build-custom-benchx-compare" if build else "build-bench-benchx-compare"
+    )
+    assert {f["path"] for f in facts if f["revision"] == head} == {
+        str(driver.site_packages(current) / "scipy/__init__.py")
+    }
+    assert {f["path"] for f in facts if f["revision"] == base} == {
+        str(driver.site_packages(comparison) / "scipy/__init__.py")
+    }
+    if build:
+        assert built == [(comparison, base), (current, head)]
     # Wrapper metadata must not masquerade as measurement documents when
     # BenchX re-ingests a result directory without its existing Parquet store.
     replay = json.loads(
@@ -131,6 +167,64 @@ def test_real_workers_compare_distinct_builds_and_restore(repo):
     )
     assert replay["failed_invariants"] == []
     assert replay["units"][0]["rounds"] == 3
+
+
+@pytest.mark.parametrize("head_first", [False, True])
+def test_comparison_directory_reused_across_revisions(repo, monkeypatch, head_first):
+    root, base, head = repo
+    (root / "subject.txt").write_text("third revision\n")
+    original = commit(root, "third revision")
+    current = root / "build"
+    comparison = root / "build-bench-benchx-compare"
+    install(current, original, 100000)
+    built = []
+    measured = []
+
+    class Builder:
+        def build(self, directory):
+            sha = driver.revision("HEAD")
+            built.append((directory, sha))
+            install(directory, sha, 100)
+
+    def measure(args, directory, out, key, pattern, **kwargs):
+        sha = driver.revision("HEAD")
+        driver.verify_build(directory, driver.worker_env(directory, out), sha)
+        measured.append((directory, sha))
+        (out / key / "artifacts/scipy").mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(driver, "measure", measure)
+    monkeypatch.setattr(driver, "bx", lambda *a, **k: '{"failed_invariants": []}')
+    out = root / "results"
+    # Two successive comparisons must reuse the same comparison directory,
+    # including when HEAD is the baseline rather than the contender.
+    for index, other in enumerate((base, head)):
+        refs = [original, other] if head_first else [base, head]
+        args = driver.parser().parse_args(["--compare", *refs])
+        driver.compare(args, out, f"reuse-{index}", None, Builder())
+        assert driver.revision("HEAD") == original
+        assert git(root, "symbolic-ref", "--short", "HEAD") == "feature"
+    if head_first:
+        assert built == [
+            (current, original),
+            (comparison, base),
+            (current, original),
+            (comparison, head),
+        ]
+        assert measured == [
+            pair
+            for other in (base, head)
+            for _ in range(3)
+            for pair in ((current, original), (comparison, other))
+        ]
+    else:
+        # Discovery builds both refs, then each paired round rebuilds the
+        # shared directory. The normal installation is never overwritten.
+        assert built == [(comparison, sha) for sha in (base, head) * 8]
+        assert measured == [(comparison, sha) for sha in (base, head) * 6]
+        driver.verify_build(current, driver.worker_env(current, out), original)
+        with pytest.raises(driver.BenchError, match="--no-build requires"):
+            driver.compare(args, out, "no-build", None, None)
+    assert not list(root.glob("build-benchx-*"))
 
 
 @pytest.mark.parametrize(
@@ -182,11 +276,11 @@ def test_bad_revisions_do_not_switch(repo, refs):
 
 def test_rejects_stale_or_wrong_build(repo):
     root, base, head = repo
-    build = root / f"build-benchx-{base[:12]}"
+    build = root / "build-bench-benchx-compare"
     env = driver.worker_env(build, root / "results")
     with pytest.raises(driver.BenchError, match="Stale build"):
         driver.verify_build(build, env, head)
-    other = root / f"build-benchx-{head[:12]}"
+    other = root / "build"
     env["PYTHONPATH"] = str(driver.site_packages(other))
     with pytest.raises(driver.BenchError, match="Wrong SciPy"):
         driver.verify_build(build, env, base)
@@ -286,7 +380,7 @@ def test_submodule_to_vendored_directory_and_back(repo, tmp_path):
 
 def test_benchmark_failure_is_not_reported_as_success(repo):
     root, _, head = repo
-    package = driver.site_packages(root / f"build-benchx-{head[:12]}") / "scipy"
+    package = driver.site_packages(root / "build") / "scipy"
     (package / "__init__.py").write_text(
         '__version__ = "0.0.test"\ndef work():\n    raise ValueError("broken")\n'
     )
@@ -296,7 +390,7 @@ def test_benchmark_failure_is_not_reported_as_success(repo):
                 "--no-build",
                 "--quick",
                 "--build-dir",
-                str(root / f"build-benchx-{head[:12]}"),
+                str(root / "build"),
                 "--out",
                 str(root / "results"),
             ]
