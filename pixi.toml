@@ -94,7 +94,7 @@ features = ["run-deps", "test-deps", "ipython-dep", "jupyter"]
 solve-group = "default"
 
 [environments.bench]
-# tasks: bench
+# tasks: bench, bench-results
 features = ["run-deps", "bench-common", "bench", "default-platforms"]
 solve-group = "default"
 
@@ -539,13 +539,25 @@ psutil = "*"
 # pooch is an asv failure rather than a skip
 pooch = "*"
 
+[feature.bench.dependencies]
+# Keep Arrow in conda-forge, including when BenchX is installed from PyPI.
+pyarrow = ">=19"
+pyperf = ">=2.10"
+tomli = ">=2.4"  # pixi.toml uses TOML 1.1 multiline inline tables
+
+[feature.bench.pypi-dependencies]
+benchx = "==0.1.0"
+
 [feature.bench.tasks.bench]
-cmd = "spin bench --no-build"
-# without ALLOW_BENCH_IMPORT_ERRORS=0 a benchmark module that fails to import is
-# silently skipped rather than failing; OPENBLAS/MKL threads are set by spin
+cmd = "spin bench"
+# Report optional import failures; the driver also sets these for direct Spin use.
 env = { SCIPY_ALLOW_BENCH_IMPORT_ERRORS = "0", SCIPY_GLOBAL_BENCH_NUMTRIALS = "1" }
-depends-on = "build"
-description = "Run ASV benchmarks"
+# spin bench selects the build task itself, including two builds for --compare.
+description = "Run ASV-format benchmarks with BenchX and pyperf"
+
+[feature.bench.tasks.bench-results]
+cmd = "python tools/benchx.py results"
+description = "Show the latest BenchX results"
 
 ### Debugging ###
 
@@ -759,7 +771,7 @@ depends-on = "build-cpu"
 description = "Test with all CPU array backends"
 
 [feature.test-cpu.tasks.bench-cpu]
-cmd = "spin bench --no-build --build-dir=build-cpu -b all"
+cmd = "spin bench-asv --no-build --build-dir=build-cpu -b all"
 depends-on = "build-cpu"
 description = "Benchmark with all CPU array backends"
 
@@ -813,7 +825,7 @@ depends-on = "build-cpu"
 description = "Test with PyTorch and a meta default device (device-propagation leak check)"
 
 [feature.torch-cpu-tasks.tasks.bench-torch]
-cmd = "spin bench --no-build --build-dir=build-cpu -b torch"
+cmd = "spin bench-asv --no-build --build-dir=build-cpu -b torch"
 depends-on = "build-cpu"
 description = "Benchmark with PyTorch on CPU"
 
@@ -829,7 +841,7 @@ description = "Test with PyTorch on CUDA"
 [feature.torch-cuda-tasks.tasks.bench-torch-cuda]
 # XXX unlike test-torch-cuda, this also benchmarks pytorch on CPU and shows results
 # side by side. This is generally desirable.
-cmd = "spin bench --no-build --build-dir=build-cuda -b torch"
+cmd = "spin bench-asv --no-build --build-dir=build-cuda -b torch"
 env.SCIPY_DEVICE = "cuda"
 depends-on = "build-cuda"
 description = "Benchmark with PyTorch on CPU and CUDA"
@@ -844,7 +856,7 @@ depends-on = "build-cuda"
 description = "Test with CuPy"
 
 [feature.cupy-tasks.tasks.bench-cupy]
-cmd = "spin bench --no-build --build-dir=build-cuda -b cupy"
+cmd = "spin bench-asv --no-build --build-dir=build-cuda -b cupy"
 depends-on = "build-cuda"
 description = "Benchmark with CuPy"
 
@@ -863,7 +875,7 @@ depends-on = "build-cpu"
 description = "Test with JAX on CPU"
 
 [feature.jax-cpu-tasks.tasks.bench-jax]
-cmd = "spin bench --no-build --build-dir=build-cpu -b jax.numpy"
+cmd = "spin bench-asv --no-build --build-dir=build-cpu -b jax.numpy"
 depends-on = "build-cpu"
 description = "Benchmark with JAX on CPU"
 
@@ -884,7 +896,7 @@ description = "Test with JAX on CUDA"
 [feature.jax-cuda-tasks.tasks.bench-jax-cuda]
 # Note: unlike test-jax-cuda, this also benchmarks jax on CPU and shows results
 # side by side. This is generally desirable.
-cmd = "spin bench --no-build --build-dir=build-cuda -b jax.numpy"
+cmd = "spin bench-asv --no-build --build-dir=build-cuda -b jax.numpy"
 env.SCIPY_DEVICE = "cuda"
 depends-on = "build-cuda"
 description = "Benchmark with JAX on CPU and CUDA"
@@ -901,7 +913,7 @@ description = "Test with array-api-strict"
 # array-api-strict performance is useful as it is an thin opaque wrapper arouund numpy,
 # so when compared with numpy performance it shows the impact of all numpy-specific
 # optimizations in scipy.
-cmd = "spin bench --no-build --build-dir=build-cpu -b array_api_strict"
+cmd = "spin bench-asv --no-build --build-dir=build-cpu -b array_api_strict"
 depends-on = "build-cpu"
 description = "Benchmark with array-api-strict"
 
@@ -914,7 +926,7 @@ depends-on = "build-cpu"
 description = "Test with Dask"
 
 [feature.dask-tasks.tasks.bench-dask]
-cmd = "spin bench --no-build --build-dir=build-cpu -b dask.array"
+cmd = "spin bench-asv --no-build --build-dir=build-cpu -b dask.array"
 depends-on = "build-cpu"
 description = "Benchmark with Dask"
 

@@ -317,4 +317,4 @@ MESON_RSP_THRESHOLD = "131072"
   ".spin/cmds.py:notes",
   ".spin/cmds.py:authors"
 ]
-"Metrics" = [".spin/cmds.py:bench"]
+"Metrics" = [".spin/cmds.py:bench", ".spin/cmds.py:bench_asv"]

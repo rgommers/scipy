@@ -1,0 +1,345 @@
+"""Exercise the benchmark driver with real Git repositories and pyperf workers.
+
+Run with ``pixi run -e bench python -m pytest tools/tests/test_benchx.py``.
+The small Python-only SciPy stand-in keeps checkout/failure tests independent
+of a compiler; the documented smoke test exercises a real SciPy build.
+"""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+import pytest
+
+
+spec = importlib.util.spec_from_file_location(
+    "scipy_bench_driver", Path(__file__).resolve().parents[1] / "benchx.py"
+)
+driver = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(driver)
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+
+
+def init(root):
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "user.name", "Benchmark test")
+    git(root, "config", "user.email", "benchmark@example.invalid")
+
+
+def commit(root, message):
+    git(root, "add", ".")
+    git(root, "commit", "-qm", message)
+    return git(root, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    root = tmp_path / "subject"
+    init(root)
+    (root / ".gitignore").write_text("build*\nresults/\n__pycache__/\n")
+    suite = root / "benchmarks/benchmarks"
+    suite.mkdir(parents=True)
+    (suite / "__init__.py").touch()
+    (suite / "work.py").write_text(
+        "import scipy\n\ndef time_work():\n    scipy.work()\n"
+    )
+    (root / "subject.txt").write_text("baseline\n")
+    base = commit(root, "baseline")
+    git(root, "checkout", "-qb", "feature")
+    (root / "subject.txt").write_text("contender\n")
+    head = commit(root, "contender")
+    # Model two independent Spin install directories, with unmistakably
+    # different workloads. These are fixtures, not real SciPy builds.
+    for sha, work in ((base, 100), (head, 100000)):
+        package = (
+            root
+            / f"build-benchx-{sha[:12]}-install"
+            / "usr/lib"
+            / f"python{sys.version_info.major}.{sys.version_info.minor}"
+            / "site-packages/scipy"
+        )
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(
+            f'__version__ = "0.0.test"\ndef work():\n    sum(range({work}))\n'
+        )
+        (package / "version.py").write_text(f'git_revision = "{sha}"\n')
+    monkeypatch.setattr(driver, "ROOT", root)
+    monkeypatch.chdir(root)
+    return root, base, head
+
+
+def test_real_workers_compare_distinct_builds_and_restore(repo):
+    root, base, head = repo
+    driver.main(
+        [
+            "--compare",
+            base,
+            head,
+            "--no-build",
+            "--quick",
+            "--case",
+            "work.time_work",
+            "--out",
+            str(root / "results"),
+            "--run-key",
+            "paired",
+        ]
+    )
+    assert git(root, "symbolic-ref", "--short", "HEAD") == "feature"
+    assert git(root, "status", "--porcelain") == ""
+    directory = root / "results/paired"
+    result = json.loads((directory / "artifacts/scipy/comparison.json").read_text())
+    assert result["failed_invariants"] == []
+    assert result["units"][0]["rounds"] == 3
+    assert result["units"][0]["effect"] > 10
+    documents = [json.loads(p.read_text()) for p in directory.glob("*_wall-time*.json")]
+    assert {d["revision"]["key"] for d in documents} == {base, head}
+    assert all(d["measurement"]["status"] == "success" for d in documents)
+    facts = [
+        json.loads(p.read_text())
+        for p in (directory / "artifacts/scipy").glob("build-*.json")
+    ]
+    assert len({f["path"] for f in facts}) == 2
+    assert len(facts) == 6
+    # Wrapper metadata must not masquerade as measurement documents when
+    # BenchX re-ingests a result directory without its existing Parquet store.
+    replay = json.loads(
+        driver.bx(
+            [
+                "compare",
+                "--run",
+                "paired",
+                "--profile",
+                "revisions",
+                "--baseline",
+                base,
+                "--results",
+                str(directory),
+                "--json",
+            ],
+            env=os.environ,
+            capture=True,
+        )
+    )
+    assert replay["failed_invariants"] == []
+    assert replay["units"][0]["rounds"] == 3
+
+
+@pytest.mark.parametrize(
+    "failure", [driver.BenchError("build failed"), KeyboardInterrupt()]
+)
+def test_restores_after_failure_or_interrupt(repo, failure):
+    root, base, head = repo
+    with pytest.raises(type(failure)):
+        with driver.comparison_checkout(root / "results"):
+            driver.select_revision(base)
+            raise failure
+    assert git(root, "symbolic-ref", "--short", "HEAD") == "feature"
+    assert git(root, "rev-parse", "HEAD") == head
+    assert not (root / ".git/benchx-checkout.json").exists()
+
+
+def test_refuses_dirty_tree_without_switching(repo):
+    root, base, head = repo
+    (root / "subject.txt").write_text("uncommitted work\n")
+    with pytest.raises(driver.BenchError, match="clean tracked files"):
+        driver.main(
+            ["--compare", base, head, "--no-build", "--out", str(root / "results")]
+        )
+    assert git(root, "rev-parse", "HEAD") == head
+    assert (root / "subject.txt").read_text() == "uncommitted work\n"
+
+
+def test_untracked_checkout_collision_is_preserved(repo):
+    root, base, head = repo
+    (root / "new.txt").write_text("tracked in new revision\n")
+    other = commit(root, "extra file")
+    git(root, "checkout", "--detach", head)
+    (root / "new.txt").write_text("user file\n")
+    with pytest.raises(driver.BenchError):
+        with driver.comparison_checkout(root / "results"):
+            driver.select_revision(other)
+    assert git(root, "rev-parse", "HEAD") == head
+    assert (root / "new.txt").read_text() == "user file\n"
+
+
+@pytest.mark.parametrize("refs", [("no-such-branch", "HEAD"), ("HEAD", "HEAD")])
+def test_bad_revisions_do_not_switch(repo, refs):
+    root, _, head = repo
+    with pytest.raises(driver.BenchError):
+        driver.main(["--compare", *refs, "--no-build", "--out", str(root / "results")])
+    assert git(root, "symbolic-ref", "--short", "HEAD") == "feature"
+    assert git(root, "rev-parse", "HEAD") == head
+
+
+def test_rejects_stale_or_wrong_build(repo):
+    root, base, head = repo
+    build = root / f"build-benchx-{base[:12]}"
+    env = driver.worker_env(build, root / "results")
+    with pytest.raises(driver.BenchError, match="Stale build"):
+        driver.verify_build(build, env, head)
+    other = root / f"build-benchx-{head[:12]}"
+    env["PYTHONPATH"] = str(driver.site_packages(other))
+    with pytest.raises(driver.BenchError, match="Wrong SciPy"):
+        driver.verify_build(build, env, base)
+
+
+def test_empty_selection_restores_checkout(repo):
+    root, base, head = repo
+    with pytest.raises(driver.BenchError):
+        driver.main(
+            [
+                "--compare",
+                base,
+                head,
+                "--no-build",
+                "-t",
+                "no_such_benchmark",
+                "--out",
+                str(root / "results"),
+            ]
+        )
+    assert git(root, "symbolic-ref", "--short", "HEAD") == "feature"
+
+
+def test_submodule_revision_and_branch_are_restored(repo, tmp_path, monkeypatch):
+    root, base, _ = repo
+    sub = tmp_path / "dependency"
+    init(sub)
+    (sub / "data").write_text("one")
+    sub_base = commit(sub, "one")
+    (sub / "data").write_text("two")
+    sub_head = commit(sub, "two")
+    # Local test fixture only; no network protocol policy changes.
+    git(
+        root,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        str(sub),
+        "sub",
+    )
+    git(root / "sub", "checkout", "--detach", sub_base)
+    parent_base = commit(root, "old dependency")
+    git(root / "sub", "checkout", "main")
+    parent_head = commit(root, "new dependency")
+    with driver.comparison_checkout(root / "results"):
+        driver.select_revision(parent_base)
+        assert git(root / "sub", "rev-parse", "HEAD") == sub_base
+    assert git(root, "rev-parse", "HEAD") == parent_head
+    assert git(root / "sub", "rev-parse", "HEAD") == sub_head
+    assert git(root / "sub", "symbolic-ref", "--short", "HEAD") == "main"
+    (root / "sub/data").write_text("uncommitted")
+    with pytest.raises(driver.BenchError, match="clean tracked files"):
+        driver.clean_checkout()
+
+
+def test_comparison_lock_prevents_second_checkout(repo):
+    root, _, _ = repo
+    with driver.comparison_checkout(root / "results"):
+        with pytest.raises(driver.BenchError, match="Another comparison"):
+            with driver.comparison_checkout(root / "different-output"):
+                pytest.fail("must not enter second comparison")
+
+
+def test_submodule_to_vendored_directory_and_back(repo, tmp_path):
+    root, _, _ = repo
+    sub = tmp_path / "dependency"
+    init(sub)
+    (sub / "data").write_text("dependency")
+    commit(sub, "dependency")
+    git(
+        root,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        str(sub),
+        "sub",
+    )
+    sub_revision = commit(root, "submodule")
+    git(root, "submodule", "deinit", "sub")
+    git(root, "rm", "-q", "sub")
+    (root / "sub").mkdir(exist_ok=True)
+    (root / "sub/data").write_text("vendored")
+    vendor_revision = commit(root, "vendored dependency")
+    with driver.comparison_checkout(root / "results"):
+        driver.select_revision(sub_revision)
+        assert (root / "sub/.git").is_file()
+        assert (root / "sub/data").read_text() == "dependency"
+        driver.select_revision(vendor_revision)
+        assert not (root / "sub/.git").exists()
+        assert (root / "sub/data").read_text() == "vendored"
+    assert git(root, "status", "--porcelain") == ""
+
+
+def test_benchmark_failure_is_not_reported_as_success(repo):
+    root, _, head = repo
+    package = driver.site_packages(root / f"build-benchx-{head[:12]}") / "scipy"
+    (package / "__init__.py").write_text(
+        '__version__ = "0.0.test"\ndef work():\n    raise ValueError("broken")\n'
+    )
+    with pytest.raises(driver.BenchError, match="failed benchmark cases"):
+        driver.main(
+            [
+                "--no-build",
+                "--quick",
+                "--build-dir",
+                str(root / f"build-benchx-{head[:12]}"),
+                "--out",
+                str(root / "results"),
+            ]
+        )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX session/process-group regression")
+def test_interrupt_stops_workers_in_separate_sessions(tmp_path, monkeypatch):
+    import psutil
+
+    pid_file = tmp_path / "worker.pid"
+    worker = "import time; time.sleep(120)"
+    parent = (
+        "import pathlib, subprocess, sys, time; "
+        f"p = subprocess.Popen([sys.executable, '-c', {worker!r}], "
+        "start_new_session=True); "
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid)); time.sleep(120)"
+    )
+
+    def interrupt_when_ready(self):
+        deadline = time.monotonic() + 10
+        while not pid_file.exists():
+            if time.monotonic() > deadline:
+                pytest.fail("worker did not start")
+            time.sleep(0.01)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", interrupt_when_ready)
+    with pytest.raises(KeyboardInterrupt):
+        driver.run([sys.executable, "-c", parent], cwd=tmp_path)
+    worker_pid = int(pid_file.read_text())
+    assert not psutil.pid_exists(worker_pid) or (
+        psutil.Process(worker_pid).status() == psutil.STATUS_ZOMBIE
+    )
+
+
+def test_precision_rejects_invalid_options_before_build(repo):
+    for options in (
+        ["--loops", "0"],
+        ["--processes", "-1"],
+        ["--warmups", "-1"],
+        ["--loops", "2", "--min-time", ".1"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            driver.main(options)
+        assert exc.value.code == 2

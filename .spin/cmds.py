@@ -814,6 +814,16 @@ def _dirty_git_working_dir():
 
     return (p0.returncode != 0 or p1.returncode != 0)
 
+
+@click.command(context_settings={"ignore_unknown_options": True,
+                                 "allow_extra_args": True}, add_help_option=False)
+@click.pass_context
+def bench(ctx):
+    """🔧 Run ASV-format benchmarks with BenchX and pyperf."""
+    util.run([sys.executable, str(Path(__file__).resolve().parents[1]
+                                / 'tools' / 'benchx.py'), *ctx.args], echo=False)
+
+
 @click.command()
 @click.option(
     '--tests', '-t',
@@ -869,7 +879,7 @@ def _dirty_git_working_dir():
 @meson.build_option
 @meson.build_dir_option
 @click.pass_context
-def bench(ctx, tests, submodule, compare, verbose, quick,
+def bench_asv(ctx, tests, submodule, compare, verbose, quick,
           commits, array_api_backend, dry_run, mem_limit, build, build_dir,
           *args, **kwargs):
     """🔧 Run benchmarks.
@@ -878,9 +888,9 @@ def bench(ctx, tests, submodule, compare, verbose, quick,
     ```python
      Examples:
 
-    $ spin bench -t integrate.SolveBVP
-    $ spin bench -t linalg.Norm
-    $ spin bench --compare main
+    $ spin bench-asv -t integrate.SolveBVP
+    $ spin bench-asv -t linalg.Norm
+    $ spin bench-asv --compare main
     ```
     """
     build_dir = os.path.abspath(build_dir)
