@@ -8,8 +8,10 @@ harness is pyperf.
 
 Dependencies and the default build settings come from `pixi.toml`, with versions
 resolved in `pixi.lock`. `pyarrow`, `pyperf`, and `tomli` come from conda-forge;
-BenchX 0.1.0 comes from PyPI. `asv_runner` is still required by SciPy's
-`benchmarks/benchmarks/common.py`. No separate pip installation is needed.
+BenchX is pinned to commit `5a1ff27` of
+[PR #118](https://github.com/benchx-dev/benchx/pull/118) to test its comparison
+output improvements. Pixi installs it from Git. `asv_runner` is still required by
+SciPy's `benchmarks/benchmarks/common.py`. No separate pip installation is needed.
 
 ## Run one existing benchmark
 
@@ -131,7 +133,15 @@ pixi run -e bench bx compare --run NAME --profile revisions \
   --baseline BASE_SHA --results benchmarks/results/benchx/NAME
 ```
 
-BenchX 0.1.0 runs `time_*` cases; it reports and skips memory, tracking, and raw
+Add `--tables --all` to this `bx compare` command for per-side timing tables and
+a comparison table containing every case. `--tables` alone lists only changed
+cases in the final table. These flags currently belong to `bx compare`, not
+`spin bench`. The tables follow the usual summary. Old results lack the declared
+parameter order and display parameters alphabetically; new runs record that
+order. The table's Ratio is the ratio of per-side medians, while the comparison's
+effect is the mean of paired relative differences, so the two need not agree.
+
+BenchX runs `time_*` cases; it reports and skips memory, tracking, and raw
 timing benchmarks. Import failures are reported on stderr; a filter selecting
 no runnable cases fails. Setup/teardown and parameterization are preserved.
 For setup-heavy tiny cases, BenchX may report `setup-per-call-unbatched` because

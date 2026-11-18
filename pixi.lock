@@ -2073,8 +2073,8 @@ environments:
       - conda: https://prefix.dev/conda-forge/noarch/urllib3-2.8.0-pyhd8ed1ab_0.conda
       - conda: https://prefix.dev/conda-forge/noarch/virtualenv-21.14.6-pyh5ded981_0.conda
       - conda: https://prefix.dev/conda-forge/noarch/zipp-3.23.0-pyhcf101f3_1.conda
+      - pypi: git+https://github.com/benchx-dev/benchx.git?rev=5a1ff27eea55dc0885d29bf49d7b7a38053cf99e#5a1ff27eea55dc0885d29bf49d7b7a38053cf99e
       - pypi: https://files.pythonhosted.org/packages/4d/78/119878110660b2ad709888c8a1614fce7e2fab39080ab960656dc8605bf6/rfc8785-0.1.4-py3-none-any.whl
-      - pypi: https://files.pythonhosted.org/packages/88/a8/0b543d866f6de6de962d72326a65e8167183a0ea40c4c9d838e0d765326b/benchx-0.1.0-py3-none-any.whl
       linux-aarch64:
       - conda: https://prefix.dev/conda-forge/linux-aarch64/_openmp_mutex-4.5-20_gnu.conda
       - conda: https://prefix.dev/conda-forge/linux-aarch64/asv-0.6.6-py314h02b5315_3.conda
@@ -2233,8 +2233,8 @@ environments:
       - conda: https://prefix.dev/conda-forge/noarch/urllib3-2.8.0-pyhd8ed1ab_0.conda
       - conda: https://prefix.dev/conda-forge/noarch/virtualenv-21.14.6-pyh5ded981_0.conda
       - conda: https://prefix.dev/conda-forge/noarch/zipp-3.23.1-pyhcf101f3_0.conda
+      - pypi: git+https://github.com/benchx-dev/benchx.git?rev=5a1ff27eea55dc0885d29bf49d7b7a38053cf99e#5a1ff27eea55dc0885d29bf49d7b7a38053cf99e
       - pypi: https://files.pythonhosted.org/packages/4d/78/119878110660b2ad709888c8a1614fce7e2fab39080ab960656dc8605bf6/rfc8785-0.1.4-py3-none-any.whl
-      - pypi: https://files.pythonhosted.org/packages/88/a8/0b543d866f6de6de962d72326a65e8167183a0ea40c4c9d838e0d765326b/benchx-0.1.0-py3-none-any.whl
       osx-arm64:
       - conda: https://prefix.dev/conda-forge/noarch/asv_runner-0.3.1-pyhd8ed1ab_0.conda
       - conda: https://prefix.dev/conda-forge/noarch/attrs-25.4.0-pyhcf101f3_1.conda
@@ -2385,8 +2385,8 @@ environments:
       - conda: https://prefix.dev/conda-forge/osx-arm64/yaml-0.2.5-h925e9cb_3.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/zlib-1.3.2-h8088a28_3.conda
       - conda: https://prefix.dev/conda-forge/osx-arm64/zstd-1.5.7-hbf9d68e_6.conda
+      - pypi: git+https://github.com/benchx-dev/benchx.git?rev=5a1ff27eea55dc0885d29bf49d7b7a38053cf99e#5a1ff27eea55dc0885d29bf49d7b7a38053cf99e
       - pypi: https://files.pythonhosted.org/packages/4d/78/119878110660b2ad709888c8a1614fce7e2fab39080ab960656dc8605bf6/rfc8785-0.1.4-py3-none-any.whl
-      - pypi: https://files.pythonhosted.org/packages/88/a8/0b543d866f6de6de962d72326a65e8167183a0ea40c4c9d838e0d765326b/benchx-0.1.0-py3-none-any.whl
       win-64:
       - conda: https://prefix.dev/conda-forge/noarch/asv_runner-0.3.1-pyhd8ed1ab_0.conda
       - conda: https://prefix.dev/conda-forge/noarch/attrs-25.4.0-pyhcf101f3_1.conda
@@ -2527,8 +2527,8 @@ environments:
       - conda: https://prefix.dev/conda-forge/win-64/yaml-0.2.5-h6a83c73_3.conda
       - conda: https://prefix.dev/conda-forge/win-64/zlib-1.3.2-hfd05255_3.conda
       - conda: https://prefix.dev/conda-forge/win-64/zstd-1.5.7-h534d264_6.conda
+      - pypi: git+https://github.com/benchx-dev/benchx.git?rev=5a1ff27eea55dc0885d29bf49d7b7a38053cf99e#5a1ff27eea55dc0885d29bf49d7b7a38053cf99e
       - pypi: https://files.pythonhosted.org/packages/4d/78/119878110660b2ad709888c8a1614fce7e2fab39080ab960656dc8605bf6/rfc8785-0.1.4-py3-none-any.whl
-      - pypi: https://files.pythonhosted.org/packages/88/a8/0b543d866f6de6de962d72326a65e8167183a0ea40c4c9d838e0d765326b/benchx-0.1.0-py3-none-any.whl
   build:
     channels:
     - url: https://prefix.dev/conda-forge/
@@ -60663,6 +60663,19 @@ packages:
   constrains:
   - python 3.15.* *_asan_cp315
   license: Python-2.0
+- pypi: git+https://github.com/benchx-dev/benchx.git?rev=5a1ff27eea55dc0885d29bf49d7b7a38053cf99e#5a1ff27eea55dc0885d29bf49d7b7a38053cf99e
+  name: benchx
+  version: 0.1.0
+  requires_dist:
+  - jsonpointer>=2.0
+  - jsonschema[format-nongpl]>=4.18
+  - pyarrow>=19
+  - referencing
+  - rfc8785
+  - asv-runner ; extra == 'test'
+  - pyperf ; extra == 'test'
+  - pytest ; extra == 'test'
+  requires_python: '>=3.11'
 - pypi: https://files.pythonhosted.org/packages/1d/33/f1c6a276de27b7d7339a34749cc33fa87f077f921969c47185d34a887ae2/gast-0.7.0-py3-none-any.whl
   name: gast
   version: 0.7.0
@@ -60733,20 +60746,6 @@ packages:
   version: 0.3.34.237.0
   sha256: 39ee4f3d8c3998fa59a5c038866eead2ffd82127fc50d101ab7e9015a149019e
   requires_python: '>=3.7'
-- pypi: https://files.pythonhosted.org/packages/88/a8/0b543d866f6de6de962d72326a65e8167183a0ea40c4c9d838e0d765326b/benchx-0.1.0-py3-none-any.whl
-  name: benchx
-  version: 0.1.0
-  sha256: edc96e24ddf651e4e28b02eff6d061df604b2d4fd083fd7d97152aef20cf7824
-  requires_dist:
-  - jsonpointer>=2.0
-  - jsonschema[format-nongpl]>=4.18
-  - pyarrow>=19
-  - referencing
-  - rfc8785
-  - asv-runner ; extra == 'test'
-  - pyperf ; extra == 'test'
-  - pytest ; extra == 'test'
-  requires_python: '>=3.11'
 - pypi: https://files.pythonhosted.org/packages/8c/d2/60ab833d4e5b898742ecd5eb5ee49822e2116d5cb6dd811dd82d78918afd/scipy_openblas32-0.3.34.237.0-py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl
   name: scipy-openblas32
   version: 0.3.34.237.0
