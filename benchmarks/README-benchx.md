@@ -12,6 +12,8 @@ BenchX is pinned to commit `488125c` of
 [PR #118](https://github.com/benchx-dev/benchx/pull/118) to test its comparison
 output improvements. Pixi installs it from Git. `asv_runner` is still required by
 SciPy's `benchmarks/benchmarks/common.py`. No separate pip installation is needed.
+The URI/date-time format validators are explicit conda dependencies because
+Pixi does not activate `jsonschema[format-nongpl]` for its conda package.
 
 ## Run one existing benchmark
 
