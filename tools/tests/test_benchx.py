@@ -67,6 +67,11 @@ def repo(tmp_path, monkeypatch):
     (suite / "__init__.py").touch()
     (suite / "work.py").write_text(
         "import scipy\n\ndef time_work():\n    scipy.work()\n"
+        "\nclass Skipped:\n"
+        "    def setup(self):\n"
+        "        raise NotImplementedError('intentional fixture skip')\n"
+        "    def time_work(self):\n"
+        "        pass\n"
     )
     (root / "subject.txt").write_text("baseline\n")
     base = commit(root, "baseline")
@@ -85,7 +90,9 @@ def repo(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("build", [False, True])
-def test_real_workers_compare_current_and_reusable_builds(repo, monkeypatch, build):
+def test_real_workers_compare_current_and_reusable_builds(
+    repo, monkeypatch, build, capfd
+):
     root, base, head = repo
     built = []
     if build:
@@ -111,6 +118,8 @@ def test_real_workers_compare_current_and_reusable_builds(repo, monkeypatch, bui
             "--quick",
             "--case",
             "work.time_work",
+            "--case",
+            "work.Skipped.time_work",
             "--out",
             str(root / "results"),
             "--run-key",
@@ -119,14 +128,31 @@ def test_real_workers_compare_current_and_reusable_builds(repo, monkeypatch, bui
     )
     assert git(root, "symbolic-ref", "--short", "HEAD") == "feature"
     assert git(root, "status", "--porcelain") == ""
+    output = capfd.readouterr().out
+    assert "Before [" in output and "After [" in output
+    assert "| ?" in output  # --all includes the skipped case in the change table
+    assert "not-measured: baseline skipped, contender skipped" in output
+    assert "insufficient-rounds" not in output
     directory = root / "results/paired"
     result = json.loads((directory / "artifacts/scipy/comparison.json").read_text())
     assert result["failed_invariants"] == []
-    assert result["units"][0]["rounds"] == 3
-    assert result["units"][0]["effect"] > 10
+    measured = next(
+        u for u in result["units"] if u["workload"]["name"] == "work.time_work"
+    )
+    skipped = next(
+        u for u in result["units"] if u["workload"]["name"] == "work.Skipped.time_work"
+    )
+    assert measured["rounds"] == 3
+    assert measured["effect"] > 10
+    assert skipped["reason"] == "not-measured" and skipped["rounds"] == 0
+    assert skipped["attempts"] == {
+        "baseline": {"skipped": 3},
+        "contender": {"skipped": 3},
+    }
     documents = [json.loads(p.read_text()) for p in directory.glob("*_wall-time*.json")]
     assert {d["revision"]["key"] for d in documents} == {base, head}
-    assert all(d["measurement"]["status"] == "success" for d in documents)
+    assert len(documents) == 12
+    assert {d["measurement"]["status"] for d in documents} == {"success", "skipped"}
     facts = [
         json.loads(p.read_text())
         for p in (directory / "artifacts/scipy").glob("build-*.json")
@@ -166,7 +192,7 @@ def test_real_workers_compare_current_and_reusable_builds(repo, monkeypatch, bui
         )
     )
     assert replay["failed_invariants"] == []
-    assert replay["units"][0]["rounds"] == 3
+    assert replay["units"] == result["units"]
 
 
 @pytest.mark.parametrize("head_first", [False, True])

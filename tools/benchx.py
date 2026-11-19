@@ -505,7 +505,7 @@ def compare(args, out, key, pattern, builder):
     report = json.loads(bx([*command, "--json"], env=env, capture=True))
     report_path = out / key / "artifacts/scipy/comparison.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n")
-    bx(command, env=env)
+    bx([*command, "--tables", "--all"], env=env)
     if report["failed_invariants"]:
         raise BenchError(f"Comparison invariants failed; see {report_path}")
 

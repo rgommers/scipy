@@ -547,7 +547,7 @@ tomli = ">=2.4"  # pixi.toml uses TOML 1.1 multiline inline tables
 
 [feature.bench.pypi-dependencies]
 # Test the comparison output improvements in benchx-dev/benchx#118.
-benchx = { git = "https://github.com/benchx-dev/benchx.git", rev = "5a1ff27eea55dc0885d29bf49d7b7a38053cf99e" }
+benchx = { git = "https://github.com/benchx-dev/benchx.git", rev = "488125c9d1b8c5c8720a00a5408403b4eac3570b" }
 
 [feature.bench.tasks.bench]
 cmd = "spin bench"

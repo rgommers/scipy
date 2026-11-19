@@ -8,7 +8,7 @@ harness is pyperf.
 
 Dependencies and the default build settings come from `pixi.toml`, with versions
 resolved in `pixi.lock`. `pyarrow`, `pyperf`, and `tomli` come from conda-forge;
-BenchX is pinned to commit `5a1ff27` of
+BenchX is pinned to commit `488125c` of
 [PR #118](https://github.com/benchx-dev/benchx/pull/118) to test its comparison
 output improvements. Pixi installs it from Git. `asv_runner` is still required by
 SciPy's `benchmarks/benchmarks/common.py`. No separate pip installation is needed.
@@ -90,6 +90,8 @@ and revision before timing. It calls `bx bench` with a shared run key, a round,
 and a unique slot, then runs `bx compare --run ... --profile revisions` on the
 saved results. A direct two-target `bx compare` would read the same live source
 checkout for both builds, so this driver controls the measurement loop instead.
+The final comparison includes ASV-style tables for both sides and every case
+(`bx compare --tables --all`), including unchanged and skipped cases.
 
 The original branch (or detached commit) and initialized submodule branches are
 restored on success, failure, and interruption. Do not edit the checkout while
@@ -133,10 +135,11 @@ pixi run -e bench bx compare --run NAME --profile revisions \
   --baseline BASE_SHA --results benchmarks/results/benchx/NAME
 ```
 
-Add `--tables --all` to this `bx compare` command for per-side timing tables and
-a comparison table containing every case. `--tables` alone lists only changed
-cases in the final table. These flags currently belong to `bx compare`, not
-`spin bench`. The tables follow the usual summary. Old results lack the declared
+Add `--tables --all` to this `bx compare` command for the same tables that
+`spin bench --compare` includes automatically. `--tables` alone lists only
+changed cases in the final table. The tables follow the usual summary.
+Cases with no successful attempt on either side are marked `not-measured`, with
+the summary identifying which side skipped or failed. Old results lack the declared
 parameter order and display parameters alphabetically; new runs record that
 order. The table's Ratio is the ratio of per-side medians, while the comparison's
 effect is the mean of paired relative differences, so the two need not agree.
