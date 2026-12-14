@@ -3,6 +3,7 @@ name: Linux tests
 on:
   push:
     branches:
+      - check-boost-bracketing-fix
       - main
       - maintenance/**
   pull_request:
@@ -474,7 +475,8 @@ jobs:
     needs: get_commit_message
     if: >
       needs.get_commit_message.outputs.message == 1
-      && (github.repository == 'scipy/scipy' || github.repository == '')
+      && (github.repository == 'scipy/scipy' || github.repository == ''
+          || (github.repository == 'rgommers/scipy' && github.ref == 'refs/heads/check-boost-bracketing-fix'))
     runs-on: ubuntu-latest
     # I tried running directly in a container:, using the image: and options:
     # entries. Unfortunately at this time options: does not seem to listen to

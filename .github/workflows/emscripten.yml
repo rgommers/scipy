@@ -3,6 +3,7 @@ name: Emscripten/Pyodide
 on:
   push:
     branches:
+      - check-boost-bracketing-fix
       - main
       - maintenance/**
   pull_request:
@@ -33,7 +34,8 @@ jobs:
     needs: get_commit_message
     if: >
       needs.get_commit_message.outputs.message == 1
-      && (github.repository == 'scipy/scipy' || github.repository == '')
+      && (github.repository == 'scipy/scipy' || github.repository == ''
+          || (github.repository == 'rgommers/scipy' && github.ref == 'refs/heads/check-boost-bracketing-fix'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

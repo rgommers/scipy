@@ -20,6 +20,7 @@ env:
 on:
   push:
     branches:
+      - check-boost-bracketing-fix
       - maintenance/**
   pull_request:
     branches:
@@ -46,7 +47,8 @@ jobs:
     runs-on: ${{ matrix.buildplat[0] }}
     if: >
       needs.get_commit_message.outputs.message == 1
-      && (github.repository == 'scipy/scipy' || github.repository == '')
+      && (github.repository == 'scipy/scipy' || github.repository == ''
+          || (github.repository == 'rgommers/scipy' && github.ref == 'refs/heads/check-boost-bracketing-fix'))
     strategy:
       # Ensure that a wheel builder finishes even if another fails
       fail-fast: false

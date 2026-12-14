@@ -12,7 +12,8 @@
 
 [submodule "subprojects/boost_math/math"]
 	path = subprojects/boost_math/math
-	url = https://github.com/boostorg/math.git
+	url = https://github.com/rgommers/boostmath.git
+	branch = fix-root-bracketing-exponent
 
 [submodule "subprojects/unuran"]
 	path = subprojects/unuran
