@@ -22,6 +22,7 @@ from numpy import (array, isfinite, inexact, nonzero, asarray, argsort, empty,
 # Local imports
 from scipy._lib._array_api import (
     enter_numpy_sandwich, exit_numpy_sandwich, xp_capabilities,
+    array_namespace, is_jax_array, scipy_namespace_for,
 )
 from scipy._lib._util import _asarray_validated, _apply_over_batch, _deprecate_dtypes
 from ._misc import LinAlgError, _datacopied
@@ -304,7 +305,7 @@ def eig(a, b=None, left=False, right=True, overwrite_a=False,
     return exit_numpy_sandwich((w, vr), xp, device)
 
 
-@xp_capabilities(cpu_only=True, jax_jit=False, allow_dask_compute=True)
+@xp_capabilities(cpu_only=True, exceptions=["jax.numpy"], allow_dask_compute=True)
 def eigh(a, b=None, *, lower=True, eigvals_only=False, overwrite_a=False,
          overwrite_b=False, type=1, check_finite=True, subset_by_index=None,
          subset_by_value=None, driver=None):
@@ -410,11 +411,22 @@ def eigh(a, b=None, *, lower=True, eigvals_only=False, overwrite_a=False,
     finiteness check applies to the whole array and unaffected by "lower"
     keyword.
 
-    This function uses LAPACK drivers for computations in all possible keyword
+    With NumPy inputs, this function uses LAPACK drivers in all possible keyword
     combinations, prefixed with ``sy`` if arrays are real and ``he`` if
     complex, e.g., a float array with "evr" driver is solved via
     "syevr", complex arrays with "gvx" driver problem is solved via "hegvx"
     etc.
+
+    JAX arrays are handled by ``jax.scipy.linalg.eigh``, including under
+    ``jax.jit`` and on GPU. Only the triangle selected by `lower` is used.
+    `driver` must be ``None``; the algorithm is selected by JAX. The
+    `overwrite_a`, `overwrite_b`, and `check_finite` options are ignored, and
+    numerical failures may produce NaNs instead of raising `LinAlgError`.
+    Generalized problems require a JAX version that supports them.
+    Subsets are selected after computing the full spectrum.
+    `subset_by_value` is not supported under ``jax.jit`` because its output
+    size depends on the eigenvalues. Other non-array arguments, including
+    `subset_by_index`, must be static when using ``jax.jit``.
 
     As a brief summary, the slowest and the most robust driver is the
     classical ``<sy/he>ev`` which uses symmetric QR. ``<sy/he>evr`` is seen as
@@ -472,6 +484,11 @@ def eigh(a, b=None, *, lower=True, eigvals_only=False, overwrite_a=False,
     (5, 1)
 
     """
+    if is_jax_array(a) or is_jax_array(b):
+        return _eigh_jax(a, b, lower=lower, eigvals_only=eigvals_only,
+                         type=type, subset_by_index=subset_by_index,
+                         subset_by_value=subset_by_value, driver=driver)
+
     (a, b), xp, device = enter_numpy_sandwich(a, b)
     # keep in sync with C
     driver_map = {
@@ -598,6 +615,88 @@ def eigh(a, b=None, *, lower=True, eigvals_only=False, overwrite_a=False,
     else:
         Z = Z[..., :, :m]
         return exit_numpy_sandwich((w, Z), xp, device)
+
+
+def _eigh_jax(a, b, *, lower, eigvals_only, type, subset_by_index,
+              subset_by_value, driver):
+    xp = array_namespace(a, b)
+    if driver is not None:
+        raise ValueError("LAPACK driver selection is not supported for JAX arrays.")
+
+    a = xp.asarray(a)
+    _deprecate_dtypes("linalg.eigh", a)
+    if a.ndim < 2 or a.shape[-2] != a.shape[-1]:
+        raise ValueError(f"Expected 'a' array with square slices, got {a.shape=}")
+    n = a.shape[-1]
+    # Match the promotion of integer and half-precision inputs on the NumPy path.
+    a = xp.asarray(a, dtype=np.result_type(a.dtype, np.float32))
+
+    if b is not None:
+        b = xp.asarray(b)
+        _deprecate_dtypes("linalg.eigh", b)
+        if b.ndim < 2 or b.shape[-2] != b.shape[-1]:
+            raise ValueError(f"Expected 'b' array with square slices, got {b.shape=}")
+        if b.shape[-1] != n:
+            raise ValueError(f"Expected matching slice dimensions, got {n} for 'a'"
+                             f" and {b.shape[-1]} for 'b'")
+        if type not in (1, 2, 3):
+            raise ValueError('"type" keyword only accepts 1, 2, and 3.')
+        dtype = np.result_type(a.dtype, b.dtype)
+        a, b = xp.broadcast_arrays(xp.asarray(a, dtype=dtype),
+                                   xp.asarray(b, dtype=dtype))
+    else:
+        # SciPy ignores `type` for standard problems; JAX validates it.
+        type = 1
+
+    # As on the NumPy path, empty inputs return before subset selection.
+    if a.size == 0:
+        w = xp.empty_like(xp.real(a), shape=a.shape[:-1])
+        return w if eigvals_only else (w, xp.empty_like(a))
+
+    if subset_by_index is not None and subset_by_value is not None:
+        raise ValueError('Either index or value subset can be requested.')
+    if subset_by_index is not None:
+        il, iu = (int(x) for x in subset_by_index)
+        if not (0 <= il <= iu < n):
+            raise ValueError('Requested eigenvalue indices are not valid. '
+                             f'Valid range is [0, {n-1}] and start <= end, but '
+                             f'start={il}, end={iu} is given')
+    if subset_by_value is not None:
+        if a.ndim > 2:
+            raise ValueError('`subset_by_value` not supported for > 2D arrays')
+        vl, vu = subset_by_value
+        if not (-inf <= vl < vu <= inf):
+            raise ValueError('Requested eigenvalue bounds are not valid. '
+                             'Valid range is (-inf, inf) and low < high, but '
+                             f'low={vl}, high={vu} is given')
+
+    # JAX symmetrizes both triangles, whereas SciPy uses only the selected one
+    # and ignores the imaginary part of the diagonal. Reconstruct the Hermitian
+    # inputs before delegating, also preserving these semantics under autodiff.
+    def hermitian(x):
+        off_diagonal = xp.tril(x, -1) if lower else xp.triu(x, 1)
+        diagonal = xp.real(xp.diagonal(x, axis1=-2, axis2=-1))
+        return (off_diagonal + xp.conj(xp.swapaxes(off_diagonal, -1, -2))
+                + diagonal[..., :, None] * xp.eye(n, dtype=x.dtype))
+
+    a = hermitian(a)
+    b = hermitian(b) if b is not None else None
+    result = scipy_namespace_for(xp).linalg.eigh(
+        a, b=b, lower=lower, eigvals_only=eigvals_only, type=type,
+        check_finite=False,
+    )
+    w, v = (result, None) if eigvals_only else result
+    if subset_by_index is not None:
+        w = w[..., il:iu+1]
+        if not eigvals_only:
+            v = v[..., :, il:iu+1]
+    elif subset_by_value is not None:
+        # The number selected depends on the values, so this is eager-only.
+        selected = (w > vl) & (w <= vu)
+        w = w[selected]
+        if not eigvals_only:
+            v = v[:, selected]
+    return w if eigvals_only else (w, v)
 
 
 _conv_dict = {0: 0, 1: 1, 2: 2,
@@ -928,7 +1027,7 @@ def eigvals(a, b=None, overwrite_a=False, overwrite_b=False,
                 homogeneous_eigvals=homogeneous_eigvals)
 
 
-@xp_capabilities(cpu_only=True, jax_jit=False, allow_dask_compute=True)
+@xp_capabilities(cpu_only=True, exceptions=["jax.numpy"], allow_dask_compute=True)
 def eigvalsh(a, b=None, *, lower=True, overwrite_a=False,
              overwrite_b=False, type=1, check_finite=True, subset_by_index=None,
              subset_by_value=None, driver=None):
@@ -1031,6 +1130,9 @@ def eigvalsh(a, b=None, *, lower=True, overwrite_a=False,
     eigenvectors. Here it is kept as a legacy convenience. It might be
     beneficial to use the main function to have full control and to be a bit
     more pythonic.
+
+    For JAX arrays, the backend-specific behavior and restrictions described
+    in the notes of `eigh` also apply here.
 
     Examples
     --------

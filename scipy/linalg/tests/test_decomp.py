@@ -12,7 +12,7 @@ from pytest import raises as assert_raises
 
 from scipy._lib._array_api import (make_xp_test_case, xp_assert_close,
                                    make_xp_pytest_param, tuple_aware_to_xp,
-                                   tuple_aware_xp_assert_close)
+                                   tuple_aware_xp_assert_close, is_jax)
 from scipy.linalg import (eig, eigvals, lu, svd, svdvals, cholesky, qr,
                           schur, rsf2csf, lu_solve, lu_factor, solve, diagsvd,
                           hessenberg, rq, eig_banded, eigvals_banded, eigh,
@@ -4176,8 +4176,6 @@ _B = [[2., 0.], [0., 3.]]
 _ALTERNATIVE_BACKEND_CASES = {
     eig: ((_A, _B), dict(left=True, homogeneous_eigvals=True)),
     eigvals: ((_A, _B), {}),
-    eigh: ((_A, _B), dict(subset_by_index=[0, 0])),
-    eigvalsh: ((_A, _B), {}),
     lu: (([[1., 3.], [2., 4.], [5., 6.]],), dict(p_indices=True)),
     qr: (([[1., 2.], [3., 4.], [5., 7.]],), dict(pivoting=True)),
     svd: (([[1., 2.], [3., 4.], [5., 7.]],), dict(full_matrices=False)),
@@ -4197,6 +4195,155 @@ _ALTERNATIVE_BACKEND_CASES = {
     schur: (([[0., 2., 2.], [0., 1., 2.], [1., 0., 1.]],), {}),
     rsf2csf: (([[1., -2.], [2., 1.]], [[1., 0.], [0., 1.]]), {}),
 }
+
+
+@make_xp_test_case(eigh, eigvalsh)
+class TestEighAlternativeBackends:
+    @pytest.mark.parametrize("dtype", ["float32", "float64", "complex64",
+                                       "complex128"])
+    @pytest.mark.parametrize("lower", [False, True])
+    @pytest.mark.parametrize("eigvals_only", [False, True])
+    @pytest.mark.parametrize("batch_shape", [(), (2,), (0,)])
+    @pytest.mark.parametrize("subset", [None, (0, 0)])
+    def test_standard(self, xp, dtype, lower, eigvals_only, batch_shape, subset):
+        a = np.array([[4., 1.], [1., 3.]], dtype=dtype)
+        if np.iscomplexobj(a):
+            a[1, 0] += 2j
+            a[0, 1] -= 2j
+        hermitian = a.copy()
+        # Neither the unused triangle nor imaginary diagonal may affect results.
+        a[0, 1] = 100 if lower else a[0, 1]
+        a[1, 0] = a[1, 0] if lower else 100
+        if np.iscomplexobj(a):
+            a += 7j * np.eye(2)
+        a = np.broadcast_to(a, batch_shape + a.shape).copy()
+        ref = eigh(a, eigvals_only=True, subset_by_index=subset, lower=lower)
+        res = eigh(xp.asarray(a), eigvals_only=eigvals_only,
+                   subset_by_index=subset, lower=lower)
+        w = res if eigvals_only else res[0]
+        tol = 2e-6 if dtype in ("float32", "complex64") else 2e-14
+        xp_assert_close(w, xp.asarray(ref), rtol=tol, atol=tol)
+        if not eigvals_only:
+            v = res[1]
+            xp_assert_close(xp.asarray(hermitian) @ v, v * w[..., None, :],
+                            rtol=tol, atol=tol)
+            identity = np.broadcast_to(np.eye(v.shape[-1], dtype=dtype),
+                                       batch_shape + (v.shape[-1],) * 2).copy()
+            xp_assert_close(xp.conj(xp.matrix_transpose(v)) @ v,
+                            xp.asarray(identity), rtol=tol, atol=tol)
+
+    @pytest.mark.parametrize("dtype", ["float64", "complex128"])
+    @pytest.mark.parametrize("lower", [False, True])
+    @pytest.mark.parametrize("type", [1, 2, 3])
+    @pytest.mark.parametrize("eigvals_only", [False, True])
+    def test_generalized(self, xp, dtype, lower, type, eigvals_only):
+        if is_jax(xp):
+            # Older JAX releases implement only the standard eigenproblem.
+            import jax.scipy.linalg
+            try:
+                jax.scipy.linalg.eigh(xp.eye(1), xp.eye(1))
+            except NotImplementedError:
+                pytest.skip("This JAX version does not support generalized eigh")
+        a = np.array([[4., 1.], [1., 3.]], dtype=dtype)
+        b = np.array([[2., 0.25], [0.25, 1.]], dtype=dtype)
+        if np.iscomplexobj(a):
+            a[1, 0] += 1j
+            a[0, 1] -= 1j
+            b[1, 0] += 0.5j
+            b[0, 1] -= 0.5j
+        a = np.stack([a, 2*a])[:, None, :, :]
+        b = np.stack([b, 3*b])[None, :, :, :]
+        ah, bh = a.copy(), b.copy()
+        i, j = (0, 1) if lower else (1, 0)
+        a[..., i, j] = 100
+        b[..., i, j] = 100
+        ref = eigh(a, b, lower=lower, type=type, eigvals_only=True,
+                   subset_by_index=(0, 0))
+        func = eigvalsh if eigvals_only else eigh
+        res = func(xp.asarray(a), xp.asarray(b), lower=lower, type=type,
+                   subset_by_index=(0, 0))
+        w = res if eigvals_only else res[0]
+        xp_assert_close(w, xp.asarray(ref), rtol=2e-14, atol=2e-14)
+        if not eigvals_only:
+            v = res[1]
+            ah, bh = xp.asarray(ah), xp.asarray(bh)
+            lhs = ah @ v if type == 1 else (
+                ah @ (bh @ v) if type == 2 else bh @ (ah @ v))
+            rhs = (bh @ v if type == 1 else v) * w[..., None, :]
+            xp_assert_close(lhs, rhs, rtol=2e-14, atol=2e-14)
+            bv = bh @ v if type != 3 else xp.linalg.solve(bh, v)
+            xp_assert_close(xp.conj(xp.matrix_transpose(v)) @ bv,
+                            xp.ones((2, 2, 1, 1), dtype=v.dtype),
+                            rtol=2e-14, atol=2e-14)
+
+    @pytest.mark.parametrize("shape", [(0, 0), (0, 2, 2)])
+    def test_empty(self, xp, shape):
+        a = xp.empty(shape, dtype=xp.complex128)
+        w, v = eigh(a)
+        xp_assert_close(w, xp.empty(shape[:-1], dtype=xp.float64))
+        xp_assert_close(v, a)
+        xp_assert_close(eigvalsh(a), w)
+
+
+class TestEighJAX:
+    @pytest.fixture
+    def jax(self):
+        return pytest.importorskip("jax")
+
+    def test_jit_autodiff(self, jax):
+        xp = jax.numpy
+        a = xp.asarray([[4., 100.], [1., 3.]])
+        # For a symmetric matrix, sum(w**2) = trace(A**2). The unused
+        # triangle must have zero derivative, even after JAX symmetrizes.
+        def loss(a):
+            return xp.sum(eigh(a, eigvals_only=True)**2)
+        grad = jax.jit(jax.grad(loss))(a)
+        assert_allclose(grad, [[8., 0.], [4., 6.]], rtol=2e-6, atol=2e-6)
+        compiled = jax.jit(lambda a: eigvalsh(a, subset_by_index=(1, 1)))
+        assert_allclose(compiled(a), [4.618033988749895], rtol=2e-6)
+        assert compiled(a).devices() == a.devices()
+
+    def test_value_subset(self, jax):
+        xp = jax.numpy
+        a = xp.diag(xp.asarray([1., 2., 3.]))
+        w, v = eigh(a, subset_by_value=(1., 2.))
+        assert_allclose(w, [2.])
+        assert_allclose(a @ v, v * w)
+        assert_allclose(eigvalsh(a, subset_by_value=(3., 4.)), [])
+        with pytest.raises(jax.errors.NonConcreteBooleanIndexError):
+            jax.jit(lambda a: eigh(a, subset_by_value=(1., 2.)))(a)
+
+    @pytest.mark.parametrize("kwargs, match", [
+        ({"driver": "evd"}, "driver selection"),
+        ({"subset_by_index": (1, 0)}, "indices are not valid"),
+        ({"subset_by_index": (0, 2)}, "indices are not valid"),
+        ({"subset_by_value": (2., 1.)}, "bounds are not valid"),
+        ({"subset_by_index": (0, 0), "subset_by_value": (0., 1.)},
+         "Either index or value"),
+    ])
+    def test_options(self, jax, kwargs, match):
+        with pytest.raises(ValueError, match=match):
+            eigh(jax.numpy.eye(2), **kwargs)
+
+    def test_validation(self, jax):
+        xp = jax.numpy
+        with pytest.raises(ValueError, match="square slices"):
+            eigh(xp.ones((2, 3)))
+        with pytest.raises(ValueError, match="square slices"):
+            eigh(xp.eye(2), xp.ones((2, 3)))
+        with pytest.raises(ValueError, match="matching slice dimensions"):
+            eigh(xp.eye(2), xp.eye(3))
+        with pytest.raises(ValueError, match="only accepts 1, 2, and 3"):
+            eigh(xp.eye(2), xp.eye(2), type=4)
+        with pytest.raises(ValueError, match="not supported for > 2D"):
+            eigh(xp.ones((2, 2, 2)), subset_by_value=(0., 1.))
+        with pytest.raises(TypeError):
+            eigh(xp.eye(2), np.eye(2, dtype=object))
+        # `type` is ignored in the standard problem; `check_finite` is ignored
+        # for JAX. NaN in the unused triangle is therefore harmless.
+        a = xp.asarray([[2., np.nan], [1., 3.]])
+        assert_allclose(eigvalsh(a, type=4), [1.38196601125, 3.61803398875],
+                        rtol=2e-6)
 
 
 class TestAlternativeBackends:
